@@ -15,13 +15,17 @@ from .config import (HAND_MODEL_URL, POSE_MODEL_URL, MAX_FRAMES, FRAME_WIDTH,
 
 DEFAULT_MODEL_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "mediapipe_models")
 
+MODEL_FILENAMES = {
+    "hand": "hand_landmarker.task",
+    "pose": "pose_landmarker_lite.task",
+}
 
 def ensure_models(model_dir: str = DEFAULT_MODEL_DIR):
     """Download the two .task files once (about 13 MB total)."""
     os.makedirs(model_dir, exist_ok=True)
     paths = {}
     for name, url in (("hand", HAND_MODEL_URL), ("pose", POSE_MODEL_URL)):
-        p = os.path.join(model_dir, os.path.basename(url.split("/latest/")[0]) + ".task")
+        p = os.path.join(model_dir, MODEL_FILENAMES[name])
         if not os.path.exists(p):
             print(f"Downloading {name} model -> {p}")
             urllib.request.urlretrieve(url, p)

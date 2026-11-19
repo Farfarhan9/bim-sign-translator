@@ -1,0 +1,30 @@
+name: bim_translator
+description: Real-time Malaysian Sign Language (BIM) recognition & translation.
+publish_to: "none"
+version: 1.0.0+1
+
+environment:
+  sdk: ">=3.4.0 <4.0.0"
+
+# Versions are left open on purpose: `flutter pub get` picks the newest
+# versions compatible with YOUR Flutter SDK. Exact versions get locked in
+# pubspec.lock after the first successful run (commit that file).
+dependencies:
+  flutter:
+    sdk: flutter
+  camera:
+  http:
+  firebase_core:
+  firebase_auth:
+  cloud_firestore:
+  flutter_tts:
+  shared_preferences:
+  intl:
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints:
+
+flutter:
+  uses-material-design: true

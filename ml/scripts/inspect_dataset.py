@@ -15,6 +15,7 @@ exactly your 40 gloss (isolated) signs, one per line.
 import argparse
 import csv
 import os
+import re
 import sys
 from collections import defaultdict
 
@@ -24,6 +25,17 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from bimcore.config import VIDEO_EXTS  # noqa: E402
 
+def extract_sign_label(filename: str, fallback_folder: str) -> str:
+    stem = os.path.splitext(filename)[0]
+    parts = stem.split("_")
+    # Match numeric IDs like 1..50 in tokens such as Albert_10_a or Sue_mum_10_a
+    nums = [int(p) for p in parts if p.isdigit() and 1 <= int(p) <= 50]
+    if nums:
+        return str(nums[0])
+    m = re.search(r"(?:^|_)(\d{1,2})(?:_|$)", stem)
+    if m and 1 <= int(m.group(1)) <= 50:
+        return str(int(m.group(1)))
+    return fallback_folder
 
 def main():
     ap = argparse.ArgumentParser()
@@ -39,7 +51,7 @@ def main():
         for f in sorted(files):
             if f.lower().endswith(VIDEO_EXTS):
                 p = os.path.join(dirpath, f)
-                label = os.path.basename(dirpath)          # label = parent folder
+                label = extract_sign_label(f, os.path.basename(dirpath))         # label = parent folder
                 cap = cv2.VideoCapture(p)
                 n = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
                 fps = cap.get(cv2.CAP_PROP_FPS) or 30.0

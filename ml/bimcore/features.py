@@ -132,6 +132,13 @@ def augment(x: np.ndarray, rng: np.random.Generator, p_mirror: float = 0.5) -> n
     out = pts.reshape(n, FEATURE_DIM).astype(np.float32)
     out[zero_mask] = 0.0                                 # keep "missing" as 0
 
+    # temporal crop: cut up to 15% at the start and end. Live clips are never
+    # trimmed as neatly as the dataset videos, so the model must tolerate it.
+    if rng.random() < 0.7:
+        a = rng.integers(0, int(0.15 * n) + 1)
+        b = n - rng.integers(0, int(0.15 * n) + 1)
+        out = resample(out[a:b], n)
+
     # temporal: random speed change (0.8x-1.2x) then back to SEQ_LEN
     speed = rng.uniform(0.8, 1.2)
     m = max(int(round(n * speed)), 2)

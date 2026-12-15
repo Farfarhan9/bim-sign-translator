@@ -4,6 +4,19 @@ Usage:
     python scripts/train.py --data data/landmarks.npz --arch cnn_lstm --out models
     python scripts/train.py --data data/landmarks.npz --arch lstm --out models_baseline
 
+    # use the dataset authors' OFFICIAL test set (recommended for the thesis):
+    python scripts/train.py --data data/landmarks.npz --arch cnn_lstm --out models/cnn_lstm_official \
+        --split official --test-list data/official_test.txt
+
+Split modes:
+    random    stratified 70/15/15 (train/val/test), seed 42
+    official  test = clips listed in --test-list (e.g. the 160 official test clips);
+              val  = --val-frac of the remaining clips (stratified), rest = train
+    signer    whole signers held out. Signers are read from the file names
+              (<signer>_<class>_<a|b|c>.mp4, e.g. Sue_mum_14_a.mp4).
+              --holdout-signer Albert  -> test = every clip by Albert
+              (run once per signer = leave-one-signer-out cross-validation)
+
 Writes into --out:
     bim_model.keras       trained model (best val accuracy)
     labels.json           class order + preprocessing settings (needed by backend)
@@ -22,10 +35,100 @@ from bimcore import config as C  # noqa: E402
 from bimcore.features import augment  # noqa: E402
 
 
-def make_splits(y, groups, mode, seed, val_frac=0.15, test_frac=0.15):
+def _key(path):
+    """'.../14/abc.mp4' -> ('14', 'abc')  (class folder, file stem)"""
+    path = str(path).replace("\\", "/")
+    parent = os.path.basename(os.path.dirname(path))
+    stem = os.path.splitext(os.path.basename(path))[0]
+    return parent, stem
+
+
+DEFAULT_SIGNER_REGEX = r"^(.+)_(\d+)_([A-Za-z]+)$"     # Sue_mum_14_a -> Sue_mum
+
+
+def signers_from_paths(paths, regex=DEFAULT_SIGNER_REGEX):
+    """Signer name of every sample, taken from its file name."""
+    import re
+    rx = re.compile(regex)
+    out = []
+    for p in paths:
+        m = rx.match(_key(p)[1])
+        out.append(m.group(1) if m else "unknown")
+    return np.array(out)
+
+
+def print_signer_table(groups, tr, va, te):
+    names = sorted(set(groups.tolist()))
+    print(f"\n{'signer':12s}{'train':>7s}{'val':>6s}{'test':>6s}")
+    for n in names:
+        c = [int((groups[ix] == n).sum()) for ix in (tr, va, te)]
+        print(f"{n:12s}{c[0]:7d}{c[1]:6d}{c[2]:6d}")
+    overlap = set(groups[te].tolist()) & set(groups[tr].tolist())
+    print("test signers also in train:", sorted(overlap) if overlap else "NONE (signer-independent)")
+
+
+def official_test_indices(paths, list_file):
+    """Match the lines of list_file (paths like '14/abc.mp4') to the samples in
+    landmarks.npz. Matches on (class folder, file name); falls back to the file
+    name alone when that is unique."""
+    wanted = [l.strip() for l in open(list_file, encoding="utf-8") if l.strip()]
+    by_full, by_stem = {}, {}
+    for i, p in enumerate(paths):
+        k = _key(p)
+        by_full[k] = i
+        by_stem.setdefault(k[1], []).append(i)
+
+    idx, missing, ambiguous = [], [], []
+    for w in wanted:
+        k = _key(w)
+        if k in by_full:
+            idx.append(by_full[k])
+        elif len(by_stem.get(k[1], [])) == 1:
+            idx.append(by_stem[k[1]][0])
+        elif k[1] in by_stem:
+            ambiguous.append(w)
+        else:
+            missing.append(w)
+    idx = sorted(set(idx))
+    print(f"official test list: {len(wanted)} lines -> matched {len(idx)} samples "
+          f"| not found {len(missing)} | ambiguous {len(ambiguous)}")
+    for w in (missing + ambiguous)[:10]:
+        print("   unmatched:", w)
+    if missing or ambiguous:
+        raise SystemExit("Fix the test list (see unmatched lines above) before training. "
+                         "Compare its lines with the 'paths' stored in landmarks.npz.")
+    return np.array(idx)
+
+
+def make_splits(y, groups, mode, seed, val_frac=0.15, test_frac=0.15,
+                paths=None, test_list=None, holdout=None):
     from sklearn.model_selection import train_test_split, StratifiedGroupKFold
     idx = np.arange(len(y))
     n_cls = len(np.unique(y))
+
+    if mode == "official":
+        if not test_list:
+            raise SystemExit("--split official needs --test-list")
+        te = official_test_indices(paths, test_list)
+        rest = np.setdiff1d(idx, te)
+        missing_cls = sorted(set(range(n_cls)) - set(y[te].tolist()))
+        if missing_cls:
+            print(f"WARNING: classes {missing_cls} have no official test clips")
+        n_va = max(int(round(val_frac * len(rest))), n_cls)
+        tr, va = train_test_split(rest, test_size=n_va, stratify=y[rest], random_state=seed)
+        return tr, va, te
+
+    if mode == "signer" and holdout:
+        te = idx[groups == holdout]
+        if len(te) == 0:
+            raise SystemExit(f"No clips for signer '{holdout}'. Signers: {sorted(set(groups.tolist()))}")
+        rest = np.setdiff1d(idx, te)
+        missing_cls = sorted(set(range(n_cls)) - set(y[te].tolist()))
+        if missing_cls:
+            print(f"NOTE: {holdout} has no clips for classes {missing_cls} (they are not tested)")
+        n_va = max(int(round(val_frac * len(rest))), n_cls)
+        tr, va = train_test_split(rest, test_size=n_va, stratify=y[rest], random_state=seed)
+        return tr, va, te
 
     if mode == "signer":
         if len(set(groups)) < 3:
@@ -54,7 +157,15 @@ def main():
     ap.add_argument("--data", default="data/landmarks.npz")
     ap.add_argument("--out", default="models")
     ap.add_argument("--arch", default="cnn_lstm", choices=["cnn_lstm", "lstm"])
-    ap.add_argument("--split", default="random", choices=["random", "signer"])
+    ap.add_argument("--split", default="random", choices=["random", "official", "signer"])
+    ap.add_argument("--test-list", default=None,
+                    help="text file, one test video per line like '14/abc.mp4' (for --split official)")
+    ap.add_argument("--holdout-signer", default=None,
+                    help="with --split signer: test on this signer only, e.g. Albert")
+    ap.add_argument("--signer-regex", default=DEFAULT_SIGNER_REGEX,
+                    help="regex on the file name; group 1 = signer name")
+    ap.add_argument("--val-frac", type=float, default=0.15,
+                    help="validation share of the non-test clips (official) or of all clips (random)")
     ap.add_argument("--epochs", type=int, default=300)
     ap.add_argument("--batch", type=int, default=32)
     ap.add_argument("--lr", type=float, default=1e-3)
@@ -76,9 +187,19 @@ def main():
     n_cls = len(classes)
     print(f"X={X.shape}  classes={n_cls}  per-class min={np.bincount(y).min()}")
 
-    tr, va, te = make_splits(y, groups, a.split, a.seed)
+    paths = d["paths"] if "paths" in d.files else None
+    if paths is not None:
+        sg = signers_from_paths(paths, a.signer_regex)
+        if (sg != "unknown").mean() > 0.9:          # file names follow <signer>_<class>_<x>
+            groups = sg
+    tr, va, te = make_splits(y, groups, a.split, a.seed, val_frac=a.val_frac,
+                             paths=paths, test_list=a.test_list, holdout=a.holdout_signer)
+    if len(set(groups.tolist())) > 1:
+        print_signer_table(groups, tr, va, te)
     np.savez(os.path.join(a.out, "splits.npz"), train=tr, val=va, test=te)
-    print(f"train={len(tr)} val={len(va)} test={len(te)}")
+    print(f"train={len(tr)} val={len(va)} test={len(te)}  "
+          f"(test per class: min={np.bincount(y[te], minlength=n_cls).min()}, "
+          f"max={np.bincount(y[te], minlength=n_cls).max()})")
 
     rng = np.random.default_rng(a.seed)
     p_mirror = 0.0 if a.no_mirror else 0.5
@@ -121,6 +242,9 @@ def main():
 
     meta = dict(classes=classes, arch=a.arch, seq_len=C.SEQ_LEN, feature_dim=C.FEATURE_DIM,
                 max_frames=C.MAX_FRAMES, frame_width=C.FRAME_WIDTH, split=a.split,
+                test_list=os.path.basename(a.test_list) if a.test_list else None,
+                holdout_signer=a.holdout_signer,
+                n_train=int(len(tr)), n_val=int(len(va)), n_test=int(len(te)),
                 test_accuracy=float(te_acc), tf_version=tf.__version__)
     with open(os.path.join(a.out, "labels.json"), "w") as fh:
         json.dump(meta, fh, indent=2)

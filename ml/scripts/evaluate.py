@@ -78,23 +78,33 @@ def main():
         fh.write(rep)
 
     cm = confusion_matrix(yt, pred, labels=labels)
-    size = max(8, len(classes) * 0.28)
+    np.save(
+        os.path.join(a.model_dir, "cm.npy"), cm
+    )  # Save raw matrix for quick future tweaks
+    size = max(16, len(classes) * 0.45) # ~18x18 inches for 40 classes
     fig, ax = plt.subplots(figsize=(size, size))
     ax.imshow(cm, cmap="Blues")
     ax.set_xticks(labels)
     ax.set_yticks(labels)
-    ax.set_xticklabels(classes, rotation=90, fontsize=7)
-    ax.set_yticklabels(classes, fontsize=7)
-    ax.set_xlabel("Predicted")
-    ax.set_ylabel("Actual")
-    ax.set_title(f"Confusion matrix ({a.subset}, acc={acc:.3f})")
+    ax.set_xticklabels(classes, rotation=90, fontsize=10) #larger class label
+    ax.set_yticklabels(classes, fontsize=10)
+    ax.set_xlabel("Predicted", fontsize=14, labelpad=12)
+    ax.set_ylabel("Actual", fontsize=14, labelpad=12)
+    ax.set_title( f"Confusion matrix ({a.subset}, acc={acc:.3f})", fontsize=16, pad=16)
     for i in range(len(classes)):
         for j in range(len(classes)):
             if cm[i, j]:
-                ax.text(j, i, cm[i, j], ha="center", va="center", fontsize=6,
-                        color="white" if cm[i, j] > cm.max() / 2 else "black")
+                ax.text(j,
+                    i,
+                    cm[i, j],
+                    ha="center",
+                    va="center",
+                    fontsize=9,  # Larger cell numbers
+                    color="white" if cm[i, j] > cm.max() / 2 else "black",)
     fig.tight_layout()
-    fig.savefig(os.path.join(a.model_dir, "confusion_matrix.png"), dpi=200)
+    fig.savefig(os.path.join(a.model_dir, "confusion_matrix.png"),
+        dpi=300,
+        bbox_inches="tight")
 
     off = cm.copy()
     np.fill_diagonal(off, 0)

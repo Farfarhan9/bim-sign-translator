@@ -13,6 +13,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from bimcore.features import raw_to_model_input, hand_presence_ratio  # noqa: E402
+from bimcore.featuresets import derive  # noqa: E402
 from bimcore.landmarks import LandmarkExtractor  # noqa: E402
 
 
@@ -33,7 +34,8 @@ def main():
     if hand_presence_ratio(raw) < 0.1:
         print("No hands detected.")
         return
-    p = model.predict(raw_to_model_input(raw)[None], verbose=0)[0]
+    p = model.predict(derive(raw_to_model_input(raw), meta.get("feature_set", "base"))[None],
+                      verbose=0)[0]
     t2 = time.perf_counter()
     for i in np.argsort(p)[::-1][:5]:
         print(f"{meta['classes'][i]:30s} {p[i]:.3f}")

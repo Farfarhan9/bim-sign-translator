@@ -11,7 +11,8 @@ import time
 
 import numpy as np
 
-from bimcore.features import raw_to_model_input, hand_presence_ratio
+from bimcore.features import raw_to_model_input, hand_presence_ratio, mirror
+from bimcore.featuresets import derive, correct_aspect
 
 log = logging.getLogger(__name__)
 
@@ -26,6 +27,9 @@ class Predictor:
         self.extractor = None
         self.error = None
         self._lock = threading.Lock()      # MediaPipe VIDEO mode is not thread-safe
+        self.feature_set = "base"
+        # TTA_MIRROR=1: average the prediction of the clip and its mirror image
+        self.tta_mirror = os.getenv("TTA_MIRROR", "0") == "1"
 
     @property
     def ready(self):
@@ -43,6 +47,7 @@ class Predictor:
             from bimcore.landmarks import LandmarkExtractor
             self.meta = json.load(open(lp))
             self.classes = self.meta["classes"]
+            self.feature_set = self.meta.get("feature_set", "base")   # must match training
             self.model = keras.models.load_model(mp)
             self.extractor = LandmarkExtractor()
             # warm-up so the first real request is not slow
@@ -60,8 +65,11 @@ class Predictor:
         if ratio < 0.1:
             return dict(status="no_hands", label=None, confidence=0.0, top3=[],
                         landmark_ms=(t_lm - t_start) * 1000, model_ms=0.0)
-        x = raw_to_model_input(raw)[None]
-        p = self.model(x, training=False).numpy()[0]
+        base = raw_to_model_input(raw)
+        p = self.model(derive(base, self.feature_set)[None], training=False).numpy()[0]
+        if self.tta_mirror:
+            p = (p + self.model(derive(mirror(base), self.feature_set)[None],
+                                training=False).numpy()[0]) / 2
         t_end = time.perf_counter()
         order = np.argsort(p)[::-1][:3]
         top3 = [dict(label=self.classes[i], confidence=float(p[i])) for i in order]
@@ -76,8 +84,11 @@ class Predictor:
             raw = self.extractor.extract_video(path)
         return self._classify(raw, t0, time.perf_counter())
 
-    def predict_raw(self, raw_list) -> dict:
-        """For a future on-device MediaPipe client that sends landmarks only."""
+    def predict_raw(self, raw_list, width=None, height=None) -> dict:
+        """For a future on-device MediaPipe client that sends landmarks only.
+        Send the camera frame width/height too, so the frame-shape fix is applied."""
         t0 = time.perf_counter()
         raw = np.array(raw_list, dtype=np.float32)
+        if width and height:
+            raw = correct_aspect(raw, int(width), int(height))
         return self._classify(raw, t0, time.perf_counter())

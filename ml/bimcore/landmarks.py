@@ -10,22 +10,19 @@ import urllib.request
 import cv2
 import numpy as np
 
+from .featuresets import aspect_factor
 from .config import (HAND_MODEL_URL, POSE_MODEL_URL, MAX_FRAMES, FRAME_WIDTH,
                      FEATURE_DIM, POSE_POINTS, POSE_DIM, HAND_DIM)
 
 DEFAULT_MODEL_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "mediapipe_models")
 
-MODEL_FILENAMES = {
-    "hand": "hand_landmarker.task",
-    "pose": "pose_landmarker_lite.task",
-}
 
 def ensure_models(model_dir: str = DEFAULT_MODEL_DIR):
     """Download the two .task files once (about 13 MB total)."""
     os.makedirs(model_dir, exist_ok=True)
     paths = {}
     for name, url in (("hand", HAND_MODEL_URL), ("pose", POSE_MODEL_URL)):
-        p = os.path.join(model_dir, MODEL_FILENAMES[name])
+        p = os.path.join(model_dir, os.path.basename(url.split("/latest/")[0]) + ".task")
         if not os.path.exists(p):
             print(f"Downloading {name} model -> {p}")
             urllib.request.urlretrieve(url, p)
@@ -71,12 +68,15 @@ class LandmarkExtractor:
     Not thread-safe: in Flask use one instance behind a lock.
     """
 
-    def __init__(self, model_dir: str = DEFAULT_MODEL_DIR):
+    def __init__(self, model_dir: str = DEFAULT_MODEL_DIR, aspect_correction: bool = True):
         import mediapipe as mp
         from mediapipe.tasks import python as mp_python
         from mediapipe.tasks.python import vision
 
         self._mp = mp
+        # Rescale x/z so any frame shape (4:3 webcam, 9:16 phone) gives the same
+        # numbers as the 16:9 training videos. No effect on 16:9 input.
+        self.aspect_correction = aspect_correction
         hand_path, pose_path = ensure_models(model_dir)
         self.hands = vision.HandLandmarker.create_from_options(
             vision.HandLandmarkerOptions(
@@ -118,6 +118,11 @@ class LandmarkExtractor:
             used.add(slot)
             start = POSE_DIM + slot * HAND_DIM
             feat[start:start + HAND_DIM] = arr
+
+        if self.aspect_correction:
+            k = aspect_factor(rgb.shape[1], rgb.shape[0])
+            feat[0::3] *= k        # x
+            feat[2::3] *= k        # z (MediaPipe expresses z in x units)
         return feat
 
     def extract_frames(self, frames, fps: float = 30.0) -> np.ndarray:

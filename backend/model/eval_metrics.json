@@ -1,0 +1,13 @@
+{
+  "subset": "test",
+  "n": 160,
+  "accuracy": 0.8063,
+  "top3_accuracy": 0.9125,
+  "precision_macro": 0.8478,
+  "recall_macro": 0.8063,
+  "f1_macro": 0.8077,
+  "precision_weighted": 0.8478,
+  "recall_weighted": 0.8063,
+  "f1_weighted": 0.8077,
+  "model_latency_ms": 31.2494
+}

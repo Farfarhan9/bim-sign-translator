@@ -84,13 +84,14 @@ def predict():
 @bp.post("/predict/landmarks")
 @optional_user
 def predict_landmarks():
-    """JSON {"landmarks": [[201 floats or null], ...]} - for on-device extraction later."""
+    """JSON {"landmarks": [[201 floats or null], ...], "width": W, "height": H}
+    width/height = camera frame size (needed for the frame-shape correction)."""
     p = current_app.predictor
     if not p.ready:
         return jsonify(error=p.error or "Model not loaded"), 503
     data = request.get_json(force=True)
     rows = [[float("nan") if v is None else v for v in r] for r in data.get("landmarks", [])]
-    res = p.predict_raw(rows)
+    res = p.predict_raw(rows, data.get("width"), data.get("height"))
     signs = _sign_text_map()
     res = _decorate(res, signs)
     res["top3"] = [_decorate(t, signs) for t in res["top3"]]

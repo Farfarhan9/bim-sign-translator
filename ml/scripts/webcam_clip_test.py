@@ -27,12 +27,15 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from bimcore.config import FRAME_WIDTH, POSE_DIM, HAND_DIM  # noqa: E402
 from bimcore.features import raw_to_model_input, hand_presence_ratio  # noqa: E402
+from bimcore.featuresets import aspect_factor, derive  # noqa: E402
 from bimcore.landmarks import LandmarkExtractor  # noqa: E402
 
 
 def draw_points(img, row):
     """Draw detected landmarks so you can SEE what MediaPipe sees."""
     h, w = img.shape[:2]
+    row = row.copy()
+    row[0::3] /= aspect_factor(w, h)      # undo the frame-shape correction for drawing
     pts = row.reshape(-1, 3)
     n_pose = POSE_DIM // 3
     for i, (x, y, _) in enumerate(pts):
@@ -103,7 +106,8 @@ def main():
                 if ratio < 0.1:
                     result = [("no hands detected", 0.0)]
                 else:
-                    p = model.predict(raw_to_model_input(raw)[None], verbose=0)[0]
+                    p = model.predict(derive(raw_to_model_input(raw), meta.get("feature_set", "base"))[None],
+                                      verbose=0)[0]
                     result = [(classes[i], float(p[i])) for i in np.argsort(p)[::-1][:3]]
                 print(f"fps={fps:.1f} hands-in-frames={ratio:.0%} ->", result)
                 if a.collect:

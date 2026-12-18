@@ -8,6 +8,13 @@ Usage:
     python scripts/train.py --data data/landmarks.npz --arch cnn_lstm --out models/cnn_lstm_official \
         --split official --test-list data/official_test.txt
 
+Improvement options (all default to the baseline behaviour):
+    --features base+local+vel   extra features (see bimcore/featuresets.py)
+    --aug v2                    signer-variation augmentation
+    --val-signer auto           LOSO: validate on a different, unseen signer
+    --arch cnn_lstm_small       smaller model
+An existing model folder is never overwritten (use a new --out, or --overwrite).
+
 Split modes:
     random    stratified 70/15/15 (train/val/test), seed 42
     official  test = clips listed in --test-list (e.g. the 160 official test clips);
@@ -33,6 +40,9 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from bimcore import config as C  # noqa: E402
 from bimcore.features import augment  # noqa: E402
+from bimcore.featuresets import augment_v2, derive, feature_dim, parse_spec  # noqa: E402
+
+ARCH_NAMES = ["cnn_lstm", "lstm", "cnn_lstm_small"]
 
 
 def _key(path):
@@ -101,7 +111,7 @@ def official_test_indices(paths, list_file):
 
 
 def make_splits(y, groups, mode, seed, val_frac=0.15, test_frac=0.15,
-                paths=None, test_list=None, holdout=None):
+                paths=None, test_list=None, holdout=None, val_signer=None):
     from sklearn.model_selection import train_test_split, StratifiedGroupKFold
     idx = np.arange(len(y))
     n_cls = len(np.unique(y))
@@ -126,6 +136,21 @@ def make_splits(y, groups, mode, seed, val_frac=0.15, test_frac=0.15,
         missing_cls = sorted(set(range(n_cls)) - set(y[te].tolist()))
         if missing_cls:
             print(f"NOTE: {holdout} has no clips for classes {missing_cls} (they are not tested)")
+        if val_signer and val_signer != "none":
+            # signer-independent validation: model selection never sees the
+            # validation person in training either, like the real test.
+            names = sorted(set(groups.tolist()) - {holdout})
+            if val_signer == "auto":
+                allnames = sorted(set(groups.tolist()))
+                val_signer = allnames[(allnames.index(holdout) + 1) % len(allnames)]
+                if val_signer == holdout:
+                    raise SystemExit("need at least 3 signers for --val-signer")
+            if val_signer not in names:
+                raise SystemExit(f"--val-signer must be one of {names} or 'auto'")
+            va = idx[groups == val_signer]
+            tr = np.setdiff1d(rest, va)
+            print(f"validation signer: {val_signer}")
+            return tr, va, te
         n_va = max(int(round(val_frac * len(rest))), n_cls)
         tr, va = train_test_split(rest, test_size=n_va, stratify=y[rest], random_state=seed)
         return tr, va, te
@@ -156,7 +181,15 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--data", default="data/landmarks.npz")
     ap.add_argument("--out", default="models")
-    ap.add_argument("--arch", default="cnn_lstm", choices=["cnn_lstm", "lstm"])
+    ap.add_argument("--arch", default="cnn_lstm", choices=ARCH_NAMES)
+    ap.add_argument("--features", default="base",
+                    help="feature set, e.g. base | base+local+vel | base+local+face+vel")
+    ap.add_argument("--aug", default="v1", choices=["v1", "v2"],
+                    help="v1 = baseline augmentation, v2 = signer-variation augmentation")
+    ap.add_argument("--val-signer", default="none",
+                    help="LOSO only: none (random val from training signers) | auto | <name>")
+    ap.add_argument("--overwrite", action="store_true",
+                    help="allow writing into a folder that already has a trained model")
     ap.add_argument("--split", default="random", choices=["random", "official", "signer"])
     ap.add_argument("--test-list", default=None,
                     help="text file, one test video per line like '14/abc.mp4' (for --split official)")
@@ -177,6 +210,10 @@ def main():
     from tensorflow import keras
     from bimcore.model import ARCHS
 
+    parse_spec(a.features)                                   # fail early on typos
+    if os.path.exists(os.path.join(a.out, "bim_model.keras")) and not a.overwrite:
+        raise SystemExit(f"{a.out} already contains a trained model. Use a new --out "
+                         "(your baseline is protected) or pass --overwrite.")
     tf.keras.utils.set_random_seed(a.seed)
     os.makedirs(a.out, exist_ok=True)
 
@@ -193,7 +230,8 @@ def main():
         if (sg != "unknown").mean() > 0.9:          # file names follow <signer>_<class>_<x>
             groups = sg
     tr, va, te = make_splits(y, groups, a.split, a.seed, val_frac=a.val_frac,
-                             paths=paths, test_list=a.test_list, holdout=a.holdout_signer)
+                             paths=paths, test_list=a.test_list, holdout=a.holdout_signer,
+                             val_signer=a.val_signer if a.split == "signer" else None)
     if len(set(groups.tolist())) > 1:
         print_signer_table(groups, tr, va, te)
     np.savez(os.path.join(a.out, "splits.npz"), train=tr, val=va, test=te)
@@ -204,12 +242,17 @@ def main():
     rng = np.random.default_rng(a.seed)
     p_mirror = 0.0 if a.no_mirror else 0.5
 
+    aug_fn = augment_v2 if a.aug == "v2" else augment
+    feat_dim = feature_dim(a.features)
+    print(f"features={a.features} ({feat_dim} per frame)  aug={a.aug}  arch={a.arch}")
+
     def aug_np(x):
-        return augment(x, rng, p_mirror)
+        # augment the 201 base features, THEN compute derived features
+        return derive(aug_fn(x, rng, p_mirror), a.features)
 
     def aug_tf(x, lab):
         x = tf.numpy_function(aug_np, [x], tf.float32)
-        x.set_shape((C.SEQ_LEN, C.FEATURE_DIM))
+        x.set_shape((C.SEQ_LEN, feat_dim))
         return x, lab
 
     Y = keras.utils.to_categorical(y, n_cls).astype(np.float32)
@@ -217,9 +260,9 @@ def main():
                 .shuffle(len(tr), seed=a.seed, reshuffle_each_iteration=True)
                 .map(aug_tf, num_parallel_calls=tf.data.AUTOTUNE)
                 .batch(a.batch).prefetch(tf.data.AUTOTUNE))
-    val_ds = tf.data.Dataset.from_tensor_slices((X[va], Y[va])).batch(a.batch)
+    val_ds = tf.data.Dataset.from_tensor_slices((derive(X[va], a.features), Y[va])).batch(a.batch)
 
-    model = ARCHS[a.arch](n_cls)
+    model = ARCHS[a.arch](n_cls, feat=feat_dim)
     model.summary()
     model.compile(optimizer=keras.optimizers.Adam(a.lr),
                   loss=keras.losses.CategoricalCrossentropy(label_smoothing=0.1),
@@ -237,10 +280,12 @@ def main():
                      verbose=2)
 
     model = keras.models.load_model(ckpt)
-    te_loss, te_acc = model.evaluate(X[te], Y[te], verbose=0)
+    te_loss, te_acc = model.evaluate(derive(X[te], a.features), Y[te], verbose=0)
     print(f"\nTEST accuracy = {te_acc:.4f}  (run evaluate.py for full metrics)")
 
-    meta = dict(classes=classes, arch=a.arch, seq_len=C.SEQ_LEN, feature_dim=C.FEATURE_DIM,
+    meta = dict(classes=classes, arch=a.arch, seq_len=C.SEQ_LEN, feature_dim=feat_dim,
+                feature_set=a.features, aug=a.aug, seed=a.seed,
+                val_signer=a.val_signer if a.split == "signer" else None,
                 max_frames=C.MAX_FRAMES, frame_width=C.FRAME_WIDTH, split=a.split,
                 test_list=os.path.basename(a.test_list) if a.test_list else None,
                 holdout_signer=a.holdout_signer,
